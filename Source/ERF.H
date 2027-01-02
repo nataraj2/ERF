@@ -240,7 +240,7 @@ public:
     // this returns true from level-0 allocation onward - including before the
     // first AdvanceRadiation, when the fluxes are still exactly zero. A caller
     // that needs "the lanes hold real radiation" must additionally know that a
-    // radiation step has run.
+    // radiation step has run (rad_fluxes_filled[lev]).
     //
     // RadiationType::Simple is excluded: it computes only a net upward LW flux,
     // not the (SW up, SW down, LW up, LW down) components, so its rad_fluxes
@@ -353,6 +353,13 @@ public:
     void ErrorEst (int lev, amrex::TagBoxArray& tags, amrex::Real time, int ngrow) override;
 
     void regrid (int lbase, amrex::Real time, bool initial = false) override;
+
+#ifdef ERF_USE_FIRE
+    //! Tag the rectangle that follows the fire (erf.fire.refine_margin), cut to the box within
+    bool tag_fire_box (int levc, amrex::TagBoxArray& tags, amrex::Real time, const amrex::Box& within);
+    //! Check the inputs of a fire coupled to finer levels against the grid's
+    void check_fire_refinement ();
+#endif
 
     // Fill mf (one component, one ghost cell) at level levc with the refinement field named
     //    field; returns whether its ghost cells were filled too
@@ -846,8 +853,10 @@ public:
 
     //! With erf.radiation.seb_surface_layer_uses_skin, hand the two-stream surface energy
     //! balance's skin temperature of level lev to the zlo surface layer before it
-    //! computes its fluxes
-    void set_surface_layer_skin (int lev);
+    //! computes its fluxes. dt_step is the step the force-restore update (and its canopy
+    //! water) will take with these fluxes, over which the wet leaves can give at most their
+    //! water (erf.radiation.seb_canopy_interception); 0 where no update follows: no limit.
+    void set_surface_layer_skin (int lev, amrex::Real dt_step);
 
     //! Start-up checks of the two-stream balance's coupling with the zlo surface layer:
     //! warnings for a scalar default the surface layer's flux replaces and for rotated
@@ -1954,6 +1963,17 @@ private:
     // advance a single level for a single time step
     void Advance (int lev, double time, double dt_lev, int iteration, int ncycle);
 
+    // erf.advance_atmosphere = false: the step of a level whose state is held
+    void AdvanceWithoutAtmosphere (int lev, double time, double dt_lev);
+
+    // erf.advance_atmosphere = false: abort on the options a held atmosphere cannot serve
+    void CheckAdvanceAtmosphere () const;
+
+#ifdef ERF_USE_FIRE
+    // advance the fire coupling within the step of level lev (ERF::Advance)
+    void AdvanceFireCoupler (int lev, double time, double dt_lev);
+#endif
+
     //! Initialize HSE
     void initHSE ();
     void initHSE (int lev);
@@ -1984,6 +2004,9 @@ private:
 
     // a wrapper for estTimeStep()
     void ComputeDt (int step = -1, double cur_time_d = 0.0);
+
+    // the level 0 time step limited by stop_time (ComputeDt)
+    [[nodiscard]] double ClampDtToStopTime (double dt_0, double cur_time_d) const;
 
     // get plotfile name
     [[nodiscard]] std::string PlotFileName (int lev) const;
@@ -2194,6 +2217,15 @@ private:
     //
     // (using int instead of bool to avoid the std::vector<bool> specialization)
     amrex::Vector<int> rad_interp_from_coarse_pending;
+
+    // Whether rad_fluxes[lev] holds fluxes a radiation call of this run computed, on the
+    // level's present life: 0 from the start or restart of the run (the fluxes are not in the
+    // checkpoint) and from the creation of the level. advance_radiation sets it to 1 when the
+    // model computes the level's fluxes (not on a call between two of erf.rad_freq_in_steps)
+    // and to the parent's value when it interpolates them from the parent. A regrid that
+    // keeps the level keeps it: the fluxes are carried onto the new grids. The structure
+    // coupling hands the fluxes to a model only then (StructureStep::radiation).
+    amrex::Vector<int> rad_fluxes_filled;
 
     // keep track of old time, new time, and time step at each level
     amrex::Vector<double> t_new;
@@ -3015,6 +3047,33 @@ private:
     std::unique_ptr<amrex::MultiFab> wrf_PHB; // Base geopotential
 
     amrex::Vector<std::unique_ptr<amrex::MultiFab>> mf_PSFC;
+
+    // erf.regrid_keep_file_maps: the time-independent fields a level read from its own init file
+    //    (erf.nc_init_file_<lev>), kept over all of the file's region from the level's first regrid
+    //    on. RemakeLevel fills the cells a regrid adds from them rather than from the coarser
+    //    level. The level must start on the whole of the file's region. A checkpoint holds them once
+    //    they are kept (Level_<lev>/FileMap_*), so a restart may start on a smaller level.
+    bool regrid_keep_file_maps {false};
+    struct FileMaps {
+        bool saved = false;
+        std::unique_ptr<amrex::MultiFab> z_nd, psfc, lat, lon, sin_phi, cos_phi, sst, tsk;
+        amrex::Vector<std::unique_ptr<amrex::MultiFab>> mapfac;
+        std::unique_ptr<amrex::iMultiFab> lmask, underlying_lmask, land_type, soil_type;
+    };
+    amrex::Vector<FileMaps> file_maps;
+    void save_file_maps (int lev);
+    void write_file_maps (int lev, const std::string& checkpointname) const;
+    void restore_file_maps ();
+    [[nodiscard]] bool has_file_maps (int lev) const {
+        return lev < static_cast<int>(file_maps.size()) && file_maps[lev].saved;
+    }
+    //! Overwrite dst, where map covers it (ghost cells included), with map
+    template <class FAB>
+    void copy_file_map (amrex::FabArray<FAB>* dst, const amrex::FabArray<FAB>* map, int lev) const {
+        if (!dst || !map) { return; }
+        dst->ParallelCopy(*map, 0, 0, 1, map->nGrowVect(), dst->nGrowVect(), geom[lev].periodicity());
+        dst->FillBoundary(geom[lev].periodicity());
+    }
 
     // 2D BndryRegister output (for ingestion in AMR-Wind)
     static int         output_bndry_planes;

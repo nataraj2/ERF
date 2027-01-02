@@ -880,6 +880,10 @@ struct SolverChoice {
     // do some extra CFL diagnostics for compressible with substepping
     bool substepping_diag = false;
 
+    // erf.advance_atmosphere: false keeps the state of the atmosphere as it is at the start of
+    // the run; each step advances the time and the fire coupling only (ERF::Advance)
+    bool advance_atmosphere = true;
+
     // time off-centering coefficient, > 0 for forward weighting (i.e., bias
     // towards the future time step)
     amrex::Real beta_s = amrex::Real(0.1);
@@ -1061,6 +1065,9 @@ struct SolverChoice {
 
     // Transport the passive scalar?
     bool transport_scalar = true;
+
+    // Advect and diffuse the slow scalars with one combined flux per face, where supported?
+    bool combine_scalar_fluxes = true;
 
     // User wishes to output time averaged velocity fields
     bool time_avg_vel = false;
@@ -1385,6 +1392,29 @@ struct SolverChoice {
     }
 
     /**
+     * @brief Whether two-way coupling exchanges (rho KE) between levels @p crse_lev and crse_lev+1.
+     *
+     * (rho KE) is a prognostic variable of a level only if that level's closure carries it (use_tke, per
+     * level); otherwise it stays as it was initialized.  The finer level is averaged down onto the
+     * coarser one only if both carry it.
+     */
+    bool couples_ke (int crse_lev) const
+    {
+        return turbChoice[crse_lev].use_tke && turbChoice[crse_lev+1].use_tke;
+    }
+
+    /**
+     * @brief Whether the (rho KE) fluxes of levels @p crse_lev and crse_lev+1 go to the flux register between them.
+     *
+     * The reflux replaces the coarser level's flux by the finer one's, so both must be fluxes of the
+     * same processes: both levels carry (rho KE), and both or neither advect it (advect_tke).
+     */
+    bool refluxes_ke (int crse_lev) const
+    {
+        return couples_ke(crse_lev) && (turbChoice[crse_lev].advect_tke == turbChoice[crse_lev+1].advect_tke);
+    }
+
+    /**
      * @brief Query whether vertical TKE/KE diffusion is solved implicitly on level @p lev.
      */
     bool do_implicit_ke_diffusion (int lev) const
@@ -1684,6 +1714,8 @@ struct SolverChoice {
  * @brief Per-level land/water selector.
  * @var SolverChoice::substepping_diag
  * @brief Whether to emit extra CFL diagnostics for compressible substepping.
+ * @var SolverChoice::advance_atmosphere
+ * @brief Whether a step advances the atmosphere (erf.advance_atmosphere); false holds its state.
  * @var SolverChoice::beta_s
  * @brief Time off-centering coefficient for forward weighting.
  * @var SolverChoice::beta_s_input
@@ -1876,6 +1908,8 @@ struct SolverChoice {
  * @brief Whether any level uses the native SHOC PBL scheme.
  * @var SolverChoice::transport_scalar
  * @brief Whether the passive scalar component is transported.
+ * @var SolverChoice::combine_scalar_fluxes
+ * @brief Whether the slow scalars are advected and diffused with one combined flux per face.
  * @var SolverChoice::time_avg_vel
  * @brief Whether time-averaged velocity fields are output.
  * @var SolverChoice::pert_type

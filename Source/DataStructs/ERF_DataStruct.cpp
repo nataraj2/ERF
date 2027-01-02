@@ -707,6 +707,8 @@ SolverChoice::init_params (int max_level, std::string pp_prefix)
 
     pp.queryAdd("substepping_diag", substepping_diag);
 
+    pp.queryAdd("advance_atmosphere", advance_atmosphere);
+
     pp.queryAdd("beta_s", beta_s);
     beta_s_input = beta_s;
 
@@ -1568,6 +1570,9 @@ SolverChoice::init_params (int max_level, std::string pp_prefix)
 
     // Are me transporting the scalar component?
     pp.queryAdd("transport_scalar",transport_scalar);
+
+    // Combine the advective and diffusive fluxes of the slow scalars?
+    pp.queryAdd("combine_scalar_fluxes",combine_scalar_fluxes);
 
     for (int lev = 0; lev <= max_level; ++lev) {
         if (turbChoice[lev].uses_native_shoc()) {

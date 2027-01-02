@@ -66,6 +66,16 @@ AMREX_ENUM(TauModel, PerLayer, Mass);
 AMREX_ENUM(SEBTurbulentFluxSource, SurfaceLayer, Defaults);
 
 /**
+ * @brief The stomatal model of the canopy resistance (erf.radiation.seb_stomatal_resistance).
+ *
+ * - Jarvis: factors for light, temperature, vapor deficit and soil water on RS, the form of
+ *   Noah-MP's canopy-resistance option 2 (ERF_SimplifiedSEB.H).
+ * - BallBerry: conductance from photosynthesis and humidity, Noah-MP's option 1, its default
+ *   (ERF_BallBerry.H).
+ */
+AMREX_ENUM(SEBStomatalResistance, Jarvis, BallBerry);
+
+/**
  * @brief Where the force-restore surface takes its rain from (ERF_ForceRestoreHydrology.H).
  *
  * - None: no rain reaches the soil (the balance as before).
@@ -631,13 +641,20 @@ public:
    * @brief Noah-MP land-use category (modified IGBP MODIS, 1-20 except the unvegetated 15,
    * 16 and 17, as in NoahmpTable.TBL; see ERF_NoahMPVegetationTable.H) of the vegetated
    * fraction. With it, the surface's moisture
-   * availability comes from a canopy resistance (Jarvis, Noah-MP's parameters RS, RGL, HS,
-   * TOPT, RSMAX) for the vegetated fraction and a bare-soil resistance (Noah-MP's
-   * Sakaguchi-Zeng form, on seb_soil_type) for the rest, each in series with the
+   * availability comes from a canopy resistance (seb_stomatal_resistance: Jarvis on
+   * Noah-MP's parameters RS, RGL, HS, TOPT, RSMAX, or Ball-Berry) for the vegetated
+   * fraction and a bare-soil resistance (Noah-MP's Sakaguchi-Zeng form, on seb_soil_type) for the rest, each in series with the
    * aerodynamic one. Needs seb_surface_layer_uses_moisture and seb_soil_type. 0 (the
    * default): bare soil, the soil's resistance alone (f_veg = 0).
    */
   int seb_vegetation_type = 0;
+
+  /**
+   * @brief Stomatal model of the canopy resistance: jarvis or ball_berry (see
+   * SEBStomatalResistance). Used with seb_vegetation_type; giving it otherwise stops at
+   * start-up. Default jarvis.
+   */
+  SEBStomatalResistance seb_stomatal_resistance = SEBStomatalResistance::Jarvis;
 
   /**
    * @brief The soil of the moisture coupling is, column by column, the STAS category of the
@@ -659,10 +676,12 @@ public:
    * @brief The canopy of the moisture coupling is, column by column, the MODIS land-use
    * category of the wrfinput file (IVGTYP) in place of the one category
    * seb_vegetation_type: each land column takes that category's RS, RSMAX, RGL, TOPT and
-   * HS, and a column of a category without vegetation (LAI 0 all year in Noah-MP's table:
+   * HS (ball_berry: VCMX25, MP and TMIN; seb_soil_under_canopy: HVT, CWPVT and Z0MVT), and a
+   * column of a category without vegetation (LAI 0 all year in Noah-MP's table:
    * 13 urban, 15 snow and ice, 16 barren, 17 water, 20 barren tundra) is bare ground
    * (vegetated fraction 0). The other land columns keep
-   * seb_vegetation_fraction and seb_leaf_area_index, one value for the domain, and a water
+   * seb_vegetation_fraction, seb_leaf_area_index and seb_stem_area_index, one value for the
+   * domain, and a water
    * column keeps seb_vegetation_type's values. The roughness length keeps
    * seb_vegetation_type's. Holder, levels and restart as for seb_soil_type_from_file.
    * Requires seb_surface_layer_uses_moisture, seb_vegetation_type (so seb_soil_type too),
@@ -699,6 +718,52 @@ public:
    * for the whole run.
    */
   bool seb_leaf_area_index_follows_date = false;
+
+  /**
+   * @brief Let the soil under the canopy evaporate too (ERF_CanopyAir.H): the vegetated
+   * fraction then has leaves and, under them, soil with the bare soil's resistance and pore
+   * humidity behind Noah-MP's aerodynamic resistance under the canopy (HVT, CWPVT, Z0MVT and
+   * Z0SOIL of its tables, and the leaf plus stem area index). The two meet in the canopy air,
+   * whose humidity the stomata take, with jarvis and with ball_berry. Needs
+   * seb_vegetation_type (which needs seb_surface_layer_uses_moisture and seb_soil_type).
+   * Default false: the vegetated fraction transpires only.
+   */
+  bool seb_soil_under_canopy = false;
+
+  /**
+   * @brief Stem area index [m^2/m^2] of the vegetated fraction, which with the leaf area
+   * index slows the wind under the canopy (seb_soil_under_canopy; giving it otherwise stops at
+   * start-up). Default: the land-use category's monthly values at start_datetime, and at the
+   * model date with seb_leaf_area_index_follows_date, as for seb_leaf_area_index.
+   */
+  amrex::Real seb_stem_area_index = -1.0;
+
+  /**
+   * @brief Let the leaves hold water (ERF_ForceRestoreCanopyWater.H): the interception
+   * reservoir of Noilhan and Planton (1989), Sec. 5. Rain on the vegetated fraction and dew
+   * fill it, the wet part of the leaves evaporates at the potential rate while the rest
+   * transpires, dew forms at the potential rate, and the water above the capacity drips
+   * to the soil. Needs seb_vegetation_type (which needs seb_surface_layer_uses_moisture
+   * and seb_soil_type) and seb_precipitation_source = microphysics (the drip needs a soil
+   * that takes water). Not with seb_snow_enable or seb_soil_under_canopy. Default false:
+   * the rain reaches the soil, and a downward flux onto the leaves passes the stomata.
+   */
+  bool seb_canopy_interception = false;
+
+  /**
+   * @brief Water the leaves hold per unit of vegetated fraction times leaf area index
+   * [kg/m^2], the 0.2 mm of Noilhan and Planton (1989), Eq. (24). In (0, 2]. Used only
+   * with seb_canopy_interception (giving it otherwise stops at start-up).
+   */
+  amrex::Real seb_canopy_water_capacity_kg_m2 = 0.2;
+
+  /**
+   * @brief Water on the leaves at the start [kg/m^2 of ground], >= 0; the part above a
+   * column's capacity drips to the soil in the first step. A restart takes the
+   * checkpoint's. Used only with seb_canopy_interception (giving it otherwise stops at
+   * start-up). Default 0: dry leaves.
+   */
+  amrex::Real seb_canopy_water_initial_kg_m2 = 0.0;
 
   /**
    * @brief Land roughness length [m] the coupled surface layer takes when erf.most.z0 is
@@ -796,8 +861,8 @@ public:
    * from its soil and its surface water q_s, in place of C1 = 1: seb_surface_moisture_c1 (ERF_SimplifiedSEB.H), Noilhan and Planton
    * (1989), Eq. (19), with C1sat of their Table 2 for the column's soil category scaled by
    * seb_moisture_layer_depth_m / 0.1 m, and the porosity, wilting point and exponent b of
-   * Noah-MP's category. The bare-soil evaporation of the balance (the surface layer's
-   * bare-soil share of the latent heat) and, with the hydrology, the rain and snow water
+   * Noah-MP's category. The soil's evaporation in the balance (the surface layer's
+   * soil's share of the latent heat) and, with the hydrology, the rain and snow water
    * enter the surface layer through C1, integrated over each step (SEBMoistureC1); the
    * transpiration does not enter it (NP89 Eq. 11; the deep reservoir takes it, Eq. 12),
    * and the surface layer is bounded by the column's porosity. Needs seb_prognostic_enable and a seb_soil_type with a
@@ -1026,6 +1091,22 @@ public:
    * canopy as it covers the ground and results are unchanged.
    */
   bool seb_snow_canopy_masking = false;
+
+  /**
+   * @brief With seb_snow_enable, the snow-covered part of a column gives vapor at the
+   * potential rate, rho p_n (q_sat - q_a) / r_a, through the aerodynamic resistance alone
+   * (ERF_ForceRestoreSnow.H; erf_surface_moisture::snow_flux): no canopy resistance, soil
+   * resistance or soil-water factor acts on it, and the soil and the canopy act on the
+   * rest of the column. The snow step takes that flux as its sublimation, in place of the
+   * part p_ng of the column's evaporation. p_n is the cover fraction p_ng of Douville et
+   * al. (1995) Eq. 7; with seb_snow_canopy_masking it is (1 - veg) p_ng with veg the
+   * apparent vegetation fraction of their Eq. 21. Needs seb_snow_enable,
+   * seb_surface_layer_uses_moisture and seb_soil_type (the surface layer forms the flux
+   * from resistances only with a soil type); init_params() stops otherwise. Default false:
+   * the snow sublimates the part p_ng of the evaporation of the soil and the canopy and
+   * results are unchanged.
+   */
+  bool seb_snow_direct_sublimation = false;
 
   /**
    * @brief Critical snow water equivalent W_crn [kg/m^2] of the snow cover fraction
@@ -1281,9 +1362,15 @@ public:
    * - erf.radiation.seb_soil_moisture_fc (real, optional, default 0.329, wilt < fc <= 1)
    * - erf.radiation.seb_soil_type (int, optional, default 0 = unset; 1-19, a Noah-MP STAS soil category)
    * - erf.radiation.seb_vegetation_type (int, optional, default 0 = unset; 1-20 except 13, 15, 16, 17 and 20 (LAI 0 all year: no vegetation), a Noah-MP MODIS land-use category)
+   * - erf.radiation.seb_stomatal_resistance (string "jarvis"|"ball_berry", optional, default "jarvis"; needs seb_vegetation_type)
    * - erf.radiation.seb_vegetation_fraction (real, optional, default 1, in [0, 1])
    * - erf.radiation.seb_leaf_area_index (real, optional, default from the table at the start date, >= 0)
    * - erf.radiation.seb_leaf_area_index_follows_date (bool, optional, default false; needs seb_vegetation_type and start_datetime; not with seb_leaf_area_index)
+   * - erf.radiation.seb_soil_under_canopy (bool, optional, default false; needs seb_vegetation_type)
+   * - erf.radiation.seb_stem_area_index (real, optional, default from the table at the start date, >= 0; needs seb_soil_under_canopy; not with seb_leaf_area_index_follows_date)
+   * - erf.radiation.seb_canopy_interception (bool, optional, default false; needs seb_vegetation_type and seb_precipitation_source = microphysics; not with seb_snow_enable or seb_soil_under_canopy)
+   * - erf.radiation.seb_canopy_water_capacity_kg_m2 (real, optional, default 0.2, in (0, 2]; needs seb_canopy_interception)
+   * - erf.radiation.seb_canopy_water_initial_kg_m2 (real, optional, default 0, >= 0; needs seb_canopy_interception)
    * - erf.radiation.seb_soil_type_from_file (bool, optional, default false)
    * - erf.radiation.seb_vegetation_type_from_file (bool, optional, default false)
    * - erf.radiation.seb_hfx_default (real, optional, default 0.0)
@@ -1325,6 +1412,7 @@ public:
    * - erf.radiation.seb_snow_refresh_swe_kg_m2 (real, optional, default 10, > 0; only with seb_snow_ageing_enable)
    * - erf.radiation.seb_snow_thermal_swe_kg_m2 (real, optional, default 70, > 0; only with seb_snow_ageing_enable)
    * - erf.radiation.seb_snow_canopy_masking (bool, optional, default false; only with seb_snow_ageing_enable; true needs seb_deep_prognostic_enable and seb_vegetation_type)
+   * - erf.radiation.seb_snow_direct_sublimation (bool, optional, default false; only with seb_snow_enable; true needs seb_surface_layer_uses_moisture and seb_soil_type)
    * - erf.radiation.seb_soil_freezing_enable (bool, optional, default false; needs seb_deep_prognostic_enable; not with seb_soil_type_from_file)
    * - erf.radiation.seb_soil_ice_sfc_default (real, optional, default 0, in [0, porosity - 0.01]; only with seb_soil_freezing_enable)
    * - erf.radiation.seb_soil_ice_deep_default (real, optional, default 0, in [0, porosity - 0.01]; only with seb_soil_freezing_enable)
@@ -1761,7 +1849,8 @@ public:
                                    "seb_snow_density_min_kg_m3", "seb_snow_density_max_kg_m3",
                                    "seb_snow_initial_density_kg_m3", "seb_snow_albedo_min",
                                    "seb_snow_albedo_max", "seb_snow_refresh_swe_kg_m2",
-                                   "seb_snow_thermal_swe_kg_m2", "seb_snow_canopy_masking"}) {
+                                   "seb_snow_thermal_swe_kg_m2", "seb_snow_canopy_masking",
+                                   "seb_snow_direct_sublimation"}) {
               if (pp.contains((std::string("radiation.") + name).c_str())) {
                   amrex::Abort(std::string("erf.radiation.") + name + " is used only with "
                                "erf.radiation.seb_snow_enable = true");
@@ -1783,6 +1872,19 @@ public:
           amrex::Abort("erf.radiation.seb_snow_enable needs "
                        "erf.radiation.seb_prognostic_enable = true: the snow acts on the "
                        "force-restore surface temperature");
+      }
+      // The snow's own flux is formed by the surface layer from the balance's moisture
+      // field, with the resistances a soil type turns on: without either the input would be
+      // read and change nothing.
+      if (seb_snow_direct_sublimation && !seb_surface_layer_uses_moisture) {
+          amrex::Abort("erf.radiation.seb_snow_direct_sublimation = true needs "
+                       "erf.radiation.seb_surface_layer_uses_moisture = true: the surface "
+                       "layer forms the snow's vapor flux");
+      }
+      if (seb_snow_direct_sublimation && seb_soil_type == 0) {
+          amrex::Abort("erf.radiation.seb_snow_direct_sublimation = true needs "
+                       "erf.radiation.seb_soil_type: the surface layer forms the vapor flux "
+                       "from its parts only with a soil type");
       }
       if (seb_precipitation_source != SEBPrecipitationSource::Microphysics) {
           amrex::Abort("erf.radiation.seb_snow_enable needs "
